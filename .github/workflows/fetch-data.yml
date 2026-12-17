@@ -1,0 +1,30 @@
+name: 골드 데이터 받기
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "시작일 (YYYY-MM-DD)"
+        required: true
+        default: "2026-06-01"
+      end:
+        description: "종료일 (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-16"
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas pyarrow requests
+      - run: python scripts/fetch_data.py --start "${{ inputs.start }}" --end "${{ inputs.end }}"
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          git commit -m "데이터 갱신: ${{ inputs.start }} ~ ${{ inputs.end }}" || echo "변경 없음"
+          git push
