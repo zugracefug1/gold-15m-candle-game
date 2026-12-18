@@ -1,10 +1,11 @@
 // =====================================================================
-// MDChart 1.06 — MT5 차트와 같은 모양으로 그리는 캔버스 차트 (Moodumdum 복습 앱)
+// MDChart 1.07 — MT5 차트와 같은 모양으로 그리는 캔버스 차트 (Moodumdum 복습 앱)
 // 기능: 캔들(MT5 색) · 단순 이동평균 10개 · 스토캐스틱 3개 · 틱 거래량 · 현재가 선
 //       · 캔들 타이머 맹점선(강/중/약, 저항/지지, 글) · 맹점 띠 · 🧭 자리 · 진입/종료 점
 //       · 오른쪽 10% 여백 · 끌어서 과거 보기(offset)
 // 설정 출처: 사용자 MT5 프로필 '8' (chart02 = 1분봉, chart04 = 30분봉)
 // 변경 이력
+//   1.07  15분봉 게임용: 문제 봉 띠(band) · 내 예측 유령 캔들(ghost) · 화면 y → 가격(y2p) 돌려줌 · 테마 색(sep·tt·cntFg·cntBg)
 //   1.06  캔들 카운터(cnt: 지금 봉 남은 시간) 캔들 창 맨 오른쪽 위
 //   1.05  선 글(최대 손실 등)을 맨 왼쪽으로 - 최근 캔들 안 가림
 //   1.04  점 더 작고(반지름 2.6) 더 투명(채움 18%) · 테두리 점선 · 번호는 고른 점(hl)에만
@@ -27,7 +28,8 @@
     lnTx: { 1: ['#C81E3C', '#00824B'], 2: ['#D75069', '#1E9664'], 3: ['#D75069', '#1E9664'] },
     zone: [['#E2EEFF', '#F0F6FF'], ['#FFEAEE', '#FFF4F6']],
     qS: '#FCE4EE', qB: '#E2EEFC', qSH: '#C8466E', qSL: '#286EC8',
-    dot: { buy: '#1565FF', sell: '#E8202A', out: '#111111' }
+    dot: { buy: '#1565FF', sell: '#E8202A', out: '#111111' },
+    sep: '#D0D0D0', tt: '#555555', cntFg: '#1F2A37', cntBg: '#FFFFFF', band: 'rgba(245,185,74,.22)', ghost: '#C98A12'
   };
   function sma(a, n) {
     const r = new Array(a.length).fill(null); let s = 0;
@@ -58,6 +60,8 @@
     const maxOff = Math.max(0, b.length - 10), off = Math.min(Math.max(0, Math.round(spec.offset || 0)), maxOff);
     const last = b.length - 1 - off, i0 = Math.max(0, last - nVis + 1);
     const X = i => right - (last - i) * sp - sp / 2;
+    let MP = null;
+    const iOf = t => { if (t > b[last][0] && spec.tf) return last + Math.round((t - b[last][0]) / spec.tf); return idxOf(t); };
     const closes = b.map(x => x[4]);
     const hs = spec.heights, tot = hs.reduce((a, c) => a + c, 0), avail = H - TB;
     let y = 0; const panes = spec.panes.map((nm, k) => { const h = avail * hs[k] / tot; const p = { nm, y0: y, h }; y += h; return p; });
@@ -65,7 +69,7 @@
     const dg = spec.digits ?? 2;
     panes.forEach((p, pi) => {
       g.save(); g.beginPath(); g.rect(0, p.y0, W, p.h); g.clip();
-      if (pi > 0) { g.strokeStyle = '#D0D0D0'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, p.y0 + .5); g.lineTo(W, p.y0 + .5); g.stroke(); }
+      if (pi > 0) { g.strokeStyle = ST.sep; g.lineWidth = 1; g.beginPath(); g.moveTo(0, p.y0 + .5); g.lineTo(W, p.y0 + .5); g.stroke(); }
       if (p.nm === 'main') drawMain(p); else if (p.nm === 'vol') drawVol(p); else drawSt(p, +p.nm.slice(2));
       g.restore();
     });
@@ -76,16 +80,27 @@
       const s = (spec.tf >= 900 && d.getUTCHours() === 0 && d.getUTCMinutes() === 0) ? `${d.getUTCMonth() + 1}/${d.getUTCDate()}` : String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0');
       g.fillText(s, X(i), H - TB / 2);
     }
-    g.strokeStyle = '#D0D0D0'; g.beginPath(); g.moveTo(PW + .5, 0); g.lineTo(PW + .5, H - TB); g.stroke();
+    g.strokeStyle = ST.sep; g.beginPath(); g.moveTo(PW + .5, 0); g.lineTo(PW + .5, H - TB); g.stroke();
     if (off > 0 && !spec.noOffTxt) { g.fillStyle = '#888'; g.textAlign = 'right'; g.fillText('◀ 과거 (두 번 누르면 지금)', PW - 4, 9); }
-    return { maxOff };
+    return { maxOff, y2p: y => MP ? MP.hi - (y - MP.y0) / MP.h * (MP.hi - MP.lo) : null, p2y: v => MP ? MP.y0 + (MP.hi - v) / (MP.hi - MP.lo) * MP.h : null };
 
     function idxOf(t) { let lo = 0, hi = b.length - 1; if (t < b[0][0]) return -1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (b[m][0] <= t) lo = m; else hi = m - 1; } return lo; }
     function drawMain(p) {
       let lo = 1e9, hi = -1e9;
       for (let i = i0; i <= last; i++) { if (b[i][3] < lo) lo = b[i][3]; if (b[i][2] > hi) hi = b[i][2]; }
+      const G = spec.ghost; if (G) { lo = Math.min(lo, G.l); hi = Math.max(hi, G.h); }
       const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad;
       const Y = v => p.y0 + (hi - v) / (hi - lo) * p.h;
+      MP = { lo, hi, y0: p.y0, h: p.h };
+      if (spec.band != null) { const bi = iOf(spec.band); if (bi >= i0 && bi <= last + 3) { g.fillStyle = ST.band; g.fillRect(X(bi) - sp / 2, p.y0, sp, p.h); } }
+      if (G) {   // 1.07: 내 예측 유령 캔들 (반투명 점선, 실제 캔들이 그 위로 자람)
+        const gi = iOf(G.t), xx = Math.round(X(gi)) + .5, bw = Math.max(3, body + 2);
+        g.save(); g.globalAlpha = 0.85; g.strokeStyle = ST.ghost; g.lineWidth = 1.5; g.setLineDash([3, 2]);
+        g.beginPath(); g.moveTo(xx, Y(G.h)); g.lineTo(xx, Y(G.l)); g.stroke();
+        const y1 = Y(Math.max(G.o, G.c)), y2 = Y(Math.min(G.o, G.c));
+        g.globalAlpha = 0.18; g.fillStyle = ST.ghost; g.fillRect(xx - bw / 2, y1, bw, Math.max(1, y2 - y1)); g.globalAlpha = 0.85;
+        g.strokeRect(xx - bw / 2, y1, bw, Math.max(1, y2 - y1)); g.restore();
+      }
       const L = spec.ln, mid = spec.bid || b[last][4];
       if (L) {
         (L.z || []).forEach((z, i) => {
@@ -161,10 +176,10 @@
       }
       if (spec.cnt) {   // 1.06: 캔들 카운터 - 맨 오른쪽 위
         g.font = 'bold ' + ((spec.fs || 11) + 1) + 'px sans-serif'; g.textAlign = 'right';
-        g.lineWidth = 3; g.strokeStyle = '#FFFFFF'; g.strokeText(spec.cnt, PW - 4, p.y0 + 10);   // 바탕 없이 흰 테두리 글씨 (캔들 안 가림)
-        g.fillStyle = '#1F2A37'; g.fillText(spec.cnt, PW - 4, p.y0 + 10); g.font = font;
+        g.lineWidth = 3; g.strokeStyle = ST.cntBg; g.strokeText(spec.cnt, PW - 4, p.y0 + 10);   // 바탕 없이 흰 테두리 글씨 (캔들 안 가림)
+        g.fillStyle = ST.cntFg; g.fillText(spec.cnt, PW - 4, p.y0 + 10); g.font = font;
       }
-      if (spec.title) { g.fillStyle = '#555'; g.textAlign = 'left'; g.font = 'bold 11px sans-serif'; g.fillText(spec.title, 4, p.y0 + 9); g.font = font; }
+      if (spec.title) { g.fillStyle = ST.tt; g.textAlign = 'left'; g.font = 'bold 11px sans-serif'; g.fillText(spec.title, 4, p.y0 + 9); g.font = font; }
     }
     function drawSt(p, k) {
       const [kk, dd, sl, sc] = ST.stoch[k], [K, D] = stoch(b, kk, dd, sl);
