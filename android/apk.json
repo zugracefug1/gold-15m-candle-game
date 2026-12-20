@@ -1,0 +1,14 @@
+{
+  "appId": "com.dumdum.gold15m",
+  "name": "골드 15분봉",
+  "version": "1.3.0",
+  "fileName": "Gold15mGame",
+  "entrypoint": "app.py",
+  "exclude": [
+    "scripts",
+    "README.md"
+  ],
+  "setup": null,
+  "dropRequirements": [],
+  "idbfs": []
+}
