@@ -5,6 +5,7 @@ Streamlit 앱 APK (폰 안에서 실행) - build_web.py
 하는 일 (GitHub Actions 에서 실행)
   1) 저장소의 Streamlit 앱 파일을 임시 폴더로 복사 (android/·.github·비밀값 파일·apk.json 의 exclude 는 뺌)
   2) requirements.txt 를 폰용으로 정리 (apk.json 의 dropRequirements 는 빼고, '; 조건' 은 지움)
+     vendorWheels 에 적은 패키지는 의존성 없이 받아 앱 폴더에 직접 풀어 넣음 (streamlit 을 다시 깔려는 패키지용)
   3) stlite 로 "인터넷 없이 도는" 웹 앱 폴더를 만듦 → android/app/src/main/assets/www
      (Streamlit 화면 + Pyodide 파이썬 + 필요한 파이썬 패키지까지 모두 들어감)
   4) 시작 화면(shell/index.html)에 앱 파일 목록·설정 항목·.streamlit/config.toml 테마를 채워 넣음
@@ -113,6 +114,26 @@ def inline_html(stage: Path) -> None:
             print("inlined:", html_path.relative_to(stage).as_posix())
 
 
+def vendor_wheels(cfg: dict, stage: Path) -> None:
+    """streamlit 을 의존성으로 가진 패키지(예: streamlit-calendar)는 의존성 없이 받아 앱 폴더에 풀어 넣음."""
+    pkgs = cfg.get("vendorWheels", [])
+    if not pkgs:
+        return
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run([sys.executable, "-m", "pip", "download", "--no-deps", "--only-binary=:all:",
+                        "-d", d, *pkgs], check=True)
+        import zipfile
+        for whl in Path(d).glob("*.whl"):
+            with zipfile.ZipFile(whl) as z:
+                for name in z.namelist():
+                    if ".dist-info/" in name or name.endswith("/"):
+                        continue
+                    dst = stage / name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(z.read(name))
+            print("vendored:", whl.name)
+
+
 def write_requirements(cfg: dict, stage: Path) -> list[str]:
     src = ROOT / "requirements.txt"
     drop = {d.lower() for d in cfg.get("dropRequirements", [])}
@@ -124,7 +145,8 @@ def write_requirements(cfg: dict, stage: Path) -> list[str]:
                 continue
             line = line.split(";", 1)[0].strip()
             name = re.split(r"[<>=!~\[ ]", line, 1)[0].strip().lower()
-            if name in drop or name == "streamlit":
+            vendored = {v.lower() for v in cfg.get("vendorWheels", [])}
+            if name in drop or name in vendored or name == "streamlit":
                 continue
             reqs.append(line)
     reqs += cfg.get("addRequirements", [])
@@ -157,6 +179,7 @@ def main() -> None:
         stage = Path(tmp) / "app"
         stage.mkdir()
         stage_files(cfg, stage)
+        vendor_wheels(cfg, stage)
         inline_html(stage)
         reqs = write_requirements(cfg, stage)
         print("requirements:", reqs)
