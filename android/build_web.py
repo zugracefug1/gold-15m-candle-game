@@ -9,6 +9,8 @@ Streamlit 앱 APK (폰 안에서 실행) - build_web.py
      (Streamlit 화면 + Pyodide 파이썬 + 필요한 파이썬 패키지까지 모두 들어감)
   4) 시작 화면(shell/index.html)에 앱 파일 목록·설정 항목·.streamlit/config.toml 테마를 채워 넣음
   5) .map 파일 같은 필요 없는 파일을 지워 APK 크기를 줄임
+  ※ 커스텀 컴포넌트 화면(html)은 stlite 에서 srcdoc 로 열려 옆 파일(<script src>, 그림)을 제때 못 읽으므로,
+     폰용 복사본에서만 그 파일들을 html 안에 직접 넣음 (저장소의 원본 파일은 그대로)
 
 실행: python android/build_web.py   (저장소 맨 위 폴더에서)
 필요: node 22, npm (android/.tool 에 @stlite/cli·@stlite/browser 를 받아 씀)
@@ -17,8 +19,10 @@ Streamlit 앱 APK (폰 안에서 실행) - build_web.py
   - 1.0.0 (2026-12-20) 첫 버전
 """
 
+import base64
 import fnmatch
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -59,6 +63,54 @@ def stage_files(cfg: dict, stage: Path) -> None:
             dst = stage / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(Path(dirpath) / fn, dst)
+
+
+SCRIPT_RE = re.compile(r'<script([^>]*?)\ssrc=["\']([^"\':]+?)["\']([^>]*)>\s*</script>', re.I)
+CSS_LINK_RE = re.compile(r'<link([^>]*?)\shref=["\']([^"\':]+?\.css)["\']([^>]*)>', re.I)
+URL_RE = re.compile(r'url\(\s*["\']?([^"\')\s:]+?\.(?:png|jpe?g|gif|svg|webp))["\']?\s*\)', re.I)
+IMG_RE = re.compile(r'(<img[^>]*?\ssrc=)["\']([^"\':]+?\.(?:png|jpe?g|gif|svg|webp))["\']', re.I)
+
+
+def data_uri(path: Path) -> str:
+    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def inline_html(stage: Path) -> None:
+    """html 옆 파일(스크립트·CSS·그림)을 html 안에 넣음 (폰용 복사본만)."""
+    for html_path in stage.rglob("*.html"):
+        base = html_path.parent
+        text = html_path.read_text(encoding="utf-8")
+        orig = text
+
+        def script(m):
+            f = base / m.group(2)
+            if not f.is_file():
+                return m.group(0)
+            code = f.read_text(encoding="utf-8").replace("</script", "<\\/script")
+            return f"<script{m.group(1)}{m.group(3)}>\n{code}\n</script>"
+
+        def css(m):
+            f = base / m.group(2)
+            if not f.is_file():
+                return m.group(0)
+            return "<style>\n" + f.read_text(encoding="utf-8") + "\n</style>"
+
+        def url(m):
+            f = base / m.group(1)
+            return f'url("{data_uri(f)}")' if f.is_file() else m.group(0)
+
+        def img(m):
+            f = base / m.group(2)
+            return f'{m.group(1)}"{data_uri(f)}"' if f.is_file() else m.group(0)
+
+        text = SCRIPT_RE.sub(script, text)
+        text = CSS_LINK_RE.sub(css, text)
+        text = URL_RE.sub(url, text)
+        text = IMG_RE.sub(img, text)
+        if text != orig:
+            html_path.write_text(text, encoding="utf-8")
+            print("inlined:", html_path.relative_to(stage).as_posix())
 
 
 def write_requirements(cfg: dict, stage: Path) -> list[str]:
@@ -105,6 +157,7 @@ def main() -> None:
         stage = Path(tmp) / "app"
         stage.mkdir()
         stage_files(cfg, stage)
+        inline_html(stage)
         reqs = write_requirements(cfg, stage)
         print("requirements:", reqs)
         if OUT.exists():
